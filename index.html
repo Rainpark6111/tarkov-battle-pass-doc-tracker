@@ -998,9 +998,9 @@
 
           <div class="daily-limit">
             <span class="daily-limit-label">일일 획득 제한</span>
-            <span class="daily-limit-box">PVE<span class="sep">|</span><span class="val" id="limitPve">15</span></span>
-            <span class="daily-limit-box">PVP<span class="sep">|</span><span class="val" id="limitPvp">25</span></span>
-            <span class="daily-limit-box">PVP S<span class="sep">|</span><span class="val" id="limitSeasonal">40</span></span>
+            <span class="daily-limit-box">PVE<span class="sep">|</span><span class="val" id="limitPve">10</span></span>
+            <span class="daily-limit-box">PVP<span class="sep">|</span><span class="val" id="limitPvp">10</span></span>
+            <span class="daily-limit-box">PVP S<span class="sep">|</span><span class="val" id="limitSeasonal">25</span></span>
           </div>
         </div>
         <div class="docs-grid" id="docsGrid"></div>
@@ -1061,19 +1061,26 @@
       Tech: { name: "장비 문서", short: "장비",     en: "Technical", file: "Tech.webp" }
     };
 
+    // 위키에 아이콘이 없는 보상에 표시할 대체 이미지
+    const NO_ICON = "data:image/svg+xml," + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220">' +
+      '<text x="110" y="122" fill="#888" font-family="sans-serif" font-size="34" text-anchor="middle">NO ICON</text></svg>'
+    );
+
     const MAPS_DATA = [
       { name: "세관 (Customs)",          docs: ["Fin", "Proj"] },
       { name: "타르코프 시내 (Streets of Tarkov)", docs: ["Fin", "User"] },
       { name: "인터체인지 (Interchange)",    docs: ["Fin", "Blue"] },
       { name: "리저브 (Reserve)",        docs: ["PMC", "Proj"] },
       { name: "등대 (Lighthouse)",          docs: ["PMC", "Tech"] },
-      { name: "쇄빙선 (Icebreaker)",        docs: ["PMC", "Test"] },
+      { name: "쇄빙선 (Icebreaker)",        docs: ["PMC", "Test", "Med"] },
       { name: "공장 (Factory)",          docs: ["Proj", "Blue"] },
       { name: "미궁 (The Labyrinth)",          docs: ["Blue", "Med"] },
       { name: "해안선 (Shoreline)",        docs: ["Test", "Tech"] },
       { name: "삼림 (Woods)",          docs: ["Test", "Tech"] },
       { name: "그라운드 제로 (Ground Zero)", docs: ["User", "Med"] },
-      { name: "실험실 (The Lab)",        docs: ["User", "Med"] }
+      { name: "실험실 (The Lab)",        docs: ["User", "Med"] },
+      { name: "End of the Line",          docs: ["Fin", "User", "Tech"] }
     ];
 
     // Fandom 파싱 실패 시 사용할 기본 데이터
@@ -1434,7 +1441,7 @@
     ========================================================= */
 
     // 위키를 읽지 못했을 때 사용할 기본값
-    const DEFAULT_DAILY_LIMITS = { pve: 15, pvp: 25, seasonal: 40 };
+    const DEFAULT_DAILY_LIMITS = { pve: 10, pvp: 10, seasonal: 25 };
     let dailyLimits = { ...DEFAULT_DAILY_LIMITS };
 
     /*
@@ -1482,7 +1489,13 @@
       const countdownEl = $("seasonCountdown");
       if (!countdownEl) return;
 
-      const diff = seasonEndTimestamp ? seasonEndTimestamp - Date.now() : 0;
+      // 위키에 종료 날짜가 아직 없는 경우
+      if (!seasonEndTimestamp) {
+        countdownEl.textContent = "-- : -- : -- : --";
+        return;
+      }
+
+      const diff = seasonEndTimestamp - Date.now();
 
       if (diff <= 0) {
         countdownEl.textContent = "00 : 00 : 00 : 00";
@@ -1744,19 +1757,50 @@
       startSeasonCountdown();
     }
 
-    function findBattlePassTable(doc) {
-      const tables = [...doc.querySelectorAll("table.wikitable, table")];
-      if (tables.length === 0) return null;
+    /*
+     * 위키는 시즌별로 h2 항목을 나눠 둔다 (예: "Season 2: UNTAR Control").
+     * 시즌 번호가 가장 큰 항목의 내용만 담은 새 문서를 만들어 반환한다.
+     * 시즌 항목이 없으면 원본 문서를 그대로 반환한다.
+     */
+    function getLatestSeasonDoc(doc) {
+      let latest = null;
+      let latestNumber = 0;
 
-      return tables.find(table => {
-        const text = cleanText(table).toLowerCase();
+      doc.querySelectorAll("h2").forEach(h2 => {
+        const number = Number(cleanText(h2).match(/\bSeason\s+(\d+)\b/i)?.[1] || 0);
+        if (number > latestNumber) {
+          latest = h2;
+          latestNumber = number;
+        }
+      });
+
+      if (!latest) return doc;
+
+      const section = document.implementation.createHTMLDocument("");
+      const start = latest.closest(".mw-heading") || latest;
+
+      // 다음 h2가 나오기 전까지가 해당 시즌의 내용이다.
+      // 요소 사이의 줄바꿈 텍스트도 함께 복사해야 앞뒤 단어가 붙지 않는다.
+      for (let node = start; node; node = node.nextSibling) {
+        if (node !== start && node.nodeType === 1 && (node.matches("h2") || node.querySelector(":scope > h2"))) break;
+        section.body.appendChild(section.importNode(node, true));
+      }
+
+      return section;
+    }
+
+    // 헤더에 Level / Name / Price 열이 모두 있는 표가 보상 표다. (문서 획득 장소 표는 제외됨)
+    function findBattlePassTable(doc) {
+      return [...doc.querySelectorAll("table")].find(table => {
+        const headers = [...table.querySelectorAll("tr:first-child > th, tr:first-child > td")]
+          .map(cell => cleanText(cell).toLowerCase());
 
         return (
-          text.includes("level") &&
-          text.includes("price") &&
-          (text.includes("battle points") || text.includes("price (bp)"))
+          headers.includes("level") &&
+          headers.includes("name") &&
+          headers.some(h => h === "price" || h === "price (bp)")
         );
-      }) || tables[0];
+      }) || null;
     }
 
     function parseBattlePassRows(table) {
@@ -1856,22 +1900,26 @@
 
         const doc = new DOMParser().parseFromString(htmlText, "text/html");
 
+        // 가장 최신 시즌 항목만 사용한다.
+        const seasonDoc = getLatestSeasonDoc(doc);
+
         // 시즌 이름
-        const seasonName = extractSeasonName(doc);
+        const seasonName = extractSeasonName(seasonDoc);
         if (seasonName) setSeasonName(seasonName);
 
         // 시즌 종료 시각
-        const seasonEnd = extractSeasonEndDate(doc);
+        const seasonEnd = extractSeasonEndDate(seasonDoc);
 
         if (seasonEnd) {
           setSeasonEndTimestamp(seasonEnd);
           console.info("시즌 종료 시간:", new Date(seasonEnd).toISOString());
         } else {
+          setSeasonEndTimestamp(null);
           console.warn("시즌 종료 날짜를 찾지 못했습니다.");
         }
 
         // 일일 획득 제한 (Limits 항목)
-        const parsedLimits = extractDailyLimits(doc);
+        const parsedLimits = extractDailyLimits(seasonDoc);
 
         if (parsedLimits) {
           applyDailyLimits(parsedLimits);
@@ -1884,7 +1932,7 @@
         currentSeasonKey = seasonName || (seasonEnd ? `end-${seasonEnd}` : "");
 
         // 보상 테이블
-        const table = findBattlePassTable(doc);
+        const table = findBattlePassTable(seasonDoc);
 
         if (!table) {
           useFallbackData(errors, "BattlePass 표를 찾지 못함");
@@ -2051,7 +2099,7 @@ function setupHorizontalWheel() {
         </div>
 
         <div class="reward-img-container">
-          <img src="${reward.icon}" alt="${reward.name}" onerror="this.src='https://via.placeholder.com/80?text=Reward'">
+          <img src="${reward.icon || NO_ICON}" alt="${reward.name}" onerror="this.onerror=null;this.src=NO_ICON">
         </div>
 
         <div class="reward-costs">${costTags}</div>
@@ -2085,8 +2133,8 @@ function setupHorizontalWheel() {
       const preview = $("rewardPreview");
       const img = $("rewardPreviewImg");
 
-      img.onerror = () => { img.onerror = null; img.src = "https://via.placeholder.com/220?text=Reward"; };
-      img.src = reward.icon || "https://via.placeholder.com/220?text=Reward";
+      img.onerror = () => { img.onerror = null; img.src = NO_ICON; };
+      img.src = reward.icon || NO_ICON;
       img.alt = reward.name;
       $("rewardPreviewName").textContent = reward.name;
 

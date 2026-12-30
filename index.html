@@ -2024,6 +2024,8 @@
       renderRoadmap(true);
       calculateRequirements();
       startSeasonCountdown();
+      fittedAspect = 0;   // 내용이 바뀌었으므로 크기를 다시 맞춘다
+      scheduleFit();
     }
 
     /* ----- 시즌 전환 ----- */
@@ -2677,6 +2679,30 @@ function setupHorizontalWheel() {
       $("editModal").style.display = "flex";
     }
 
+    /*
+     * 회계 문서 자동 차감: 다른 문서에 수를 넣으면 회계 = 필요 총량 - 다른 문서의 합.
+     * 다른 문서를 줄이면 그만큼 회계로 돌아오고, 합이 필요 총량을 넘는 입력은 줄인다.
+     */
+    $("modalGrid").addEventListener("input", event => {
+      const input = event.target;
+      const code = input.dataset.modalCode;
+      if (!currentEditReward || !code || code === "Fin") return;
+
+      const valueOf = el => Math.max(0, parseInt(el.value) || 0);
+      const others = [...document.querySelectorAll("[data-modal-code]")]
+        .filter(el => el.dataset.modalCode !== "Fin");
+
+      const rest = others.filter(el => el !== input).reduce((sum, el) => sum + valueOf(el), 0);
+      const allowed = Math.max(0, currentEditReward.price - rest);
+
+      // 지우는 중인 빈 칸은 건드리지 않는다.
+      if (input.value !== "" && (Number(input.value) > allowed || Number(input.value) < 0)) {
+        input.value = Math.min(allowed, valueOf(input));
+      }
+
+      document.querySelector('[data-modal-code="Fin"]').value = Math.max(0, allowed - valueOf(input));
+    });
+
     function closeModal() {
       $("editModal").style.display = "none";
       currentEditReward = null;
@@ -2780,9 +2806,89 @@ function setupHorizontalWheel() {
     }
 
     /* =========================================================
+       TABLET LANDSCAPE
+       태블릿 가로모드는 PC 크기의 화면으로 배치한 뒤, 기기 폭에 맞게 전체를 축소한다.
+       (viewport 설정은 터치 기기에서만 적용되고 PC 브라우저에는 영향이 없다)
+    ========================================================= */
+
+    const PC_MIN_WIDTH = 1440;    // 문서 상자 8개가 한 줄에 들어가는 폭
+    const PC_MIN_HEIGHT = 900;    // 맵 목록과 보상 3줄이 들어가는 높이
+
+    const viewportMeta = document.querySelector('meta[name="viewport"]');
+    const DEFAULT_VIEWPORT = viewportMeta.getAttribute("content");
+    let layoutWidth = 0;          // 0이면 기본(축소 안 함) 상태
+    let fittedAspect = 0;         // 마지막으로 맞춘 화면 비율 (0이면 다시 계산)
+
+    function isTabletLandscape() {
+      return window.matchMedia("(any-pointer: coarse)").matches
+        && Math.min(screen.width, screen.height) >= 600    // 휴대폰 제외
+        && window.innerWidth > window.innerHeight;
+    }
+
+    function setLayoutWidth(width) {
+      layoutWidth = width;
+      const scale = Math.max(screen.width, screen.height) / width;
+      viewportMeta.setAttribute("content", width
+        ? `width=${width}, initial-scale=${scale.toFixed(4)}`
+        : DEFAULT_VIEWPORT);
+    }
+
+    // 맵 목록이나 보상 목록이 화면 높이를 넘는 길이(px)
+    function getVerticalOverflow() {
+      const sidebar = $("mapList");
+      let overflow = sidebar.scrollHeight - sidebar.clientHeight;
+
+      document.querySelectorAll(".roadmap-column").forEach(column => {
+        const last = column.querySelector(".column-body")?.lastElementChild;
+        if (last) overflow = Math.max(overflow, last.getBoundingClientRect().bottom + 10 - column.getBoundingClientRect().bottom);
+      });
+
+      return Math.ceil(overflow);
+    }
+
+    function fitTabletLayout() {
+      // 입력 중에는 화면 키보드 때문에 높이가 바뀌므로 다시 맞추지 않는다.
+      if (document.activeElement?.tagName === "INPUT") return;
+
+      if (!isTabletLandscape()) {
+        if (layoutWidth) setLayoutWidth(0);
+        return;
+      }
+
+      const aspect = window.innerWidth / window.innerHeight;   // 축소해도 비율은 같다
+      const width = Math.round(Math.max(PC_MIN_WIDTH, PC_MIN_HEIGHT * aspect));
+      // 비율이 그대로면 유지한다. (아래에서 늘린 폭이 되돌아가며 반복되는 것을 막는다)
+      if (!layoutWidth || Math.abs(aspect - fittedAspect) > 0.03) {
+        fittedAspect = aspect;
+        if (width !== layoutWidth) setLayoutWidth(width);
+      }
+
+      // 그래도 넘치면(보상이 많은 시즌 등) 더 축소한다.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const overflow = getVerticalOverflow();
+        if (overflow > 0 && layoutWidth && layoutWidth < PC_MIN_WIDTH * 2) {
+          setLayoutWidth(Math.round(layoutWidth + overflow * aspect));
+        }
+      }));
+    }
+
+    let fitTimer = null;
+    const scheduleFit = () => {
+      clearTimeout(fitTimer);
+      fitTimer = setTimeout(fitTabletLayout, 200);
+    };
+
+    window.addEventListener("resize", scheduleFit);
+    window.addEventListener("orientationchange", () => {
+      if (layoutWidth) setLayoutWidth(0);   // 회전하면 처음부터 다시 계산
+      scheduleFit();
+    });
+
+    /* =========================================================
        START
     ========================================================= */
 
+    fitTabletLayout();
     init();
   </script>
 

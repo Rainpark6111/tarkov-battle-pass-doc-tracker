@@ -135,6 +135,13 @@
       border-left: 4px solid transparent;
       border-right: 4px solid transparent;
       border-top: 5px solid #fff;
+      /* 테두리로 그린 삼각형은 text-shadow가 적용되지 않아 drop-shadow로 빛나게 한다. */
+      animation: triangleGlow 1.8s ease-in-out infinite alternate;
+    }
+
+    @keyframes triangleGlow {
+      from { filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 5px rgba(255,255,255,0.8)); }
+      to   { filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 9px rgba(255,255,255,0.95)); }
     }
 
     .season-menu {
@@ -318,6 +325,10 @@
     }
 
     .map-name { font-weight: bold; font-size: 0.85rem; margin-bottom: 2px; }
+
+    /* PC는 "한글 (English)" 한 줄 표기 */
+    .map-en::before { content: "("; }
+    .map-en::after { content: ")"; }
 
     .map-docs {
       font-size: 0.75rem;
@@ -842,6 +853,25 @@
     }
 
     /* =========================================================
+       PC: 보상 목록 아래 공백을 줄여 문서 패널에 주고,
+       문서 상자 위(제목 줄)와 아래의 간격을 같게 맞춘다.
+       (화면이 낮으면 보상 카드가 잘리므로 적용하지 않는다)
+    ========================================================= */
+    @media (min-width: 901px) and (min-height: 850px) {
+      /* 하단 여백 = 제목 줄과의 간격(gap)과 같은 6px. 남는 높이는 상자 위아래로 똑같이 나뉜다. */
+      .bottom-panel { padding-bottom: 6px; }
+    }
+
+    @media (min-width: 1367px) and (min-height: 850px) {
+      .bottom-panel { height: 249px; }                 /* 205px + 44px */
+    }
+
+    /* 1366px 이하는 패널 높이가 내용에 맞춰지므로 상자 위아래에 같은 여백을 준다. */
+    @media (min-width: 901px) and (max-width: 1366px) and (min-height: 850px) {
+      .docs-grid { margin: 20px 0; }
+    }
+
+    /* =========================================================
        RESPONSIVE (TABLET / MOBILE)
        - 900px 이하: 데스크톱 고정 레이아웃(100vh, 좌측 사이드바)을
          세로로 쌓고 페이지 자체가 스크롤되도록 변경
@@ -926,10 +956,27 @@
 
       .map-card {
         flex: 0 0 auto;
-        width: 165px;
+        width: 175px;
         padding: 8px 10px;
         gap: 4px;
+        justify-content: flex-start;
       }
+
+      /* 한글 이름 / 영어 이름 / 문서(항상 두 줄) */
+      .map-ko,
+      .map-en { display: block; white-space: nowrap; }
+      .map-en { font-size: 0.72rem; font-weight: 500; color: var(--text-dim); }
+      .map-en::before,
+      .map-en::after { content: none; }
+
+      .map-docs {
+        display: grid;
+        grid-auto-flow: column;
+        grid-template-rows: repeat(2, 1.6em);
+        justify-content: start;
+        align-items: center;
+      }
+      .doc-badge { white-space: nowrap; }
 
       /* ----- ROADMAP ----- */
       .roadmap-scroll {
@@ -985,7 +1032,7 @@
     @media (max-width: 560px) {
       .docs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-      .map-card { width: 150px; }
+      .map-card { width: 165px; padding: 8px; }
 
       /* ----- MODAL ----- */
       .modal-overlay { padding: 10px; }
@@ -1303,8 +1350,13 @@
           .map(code => `<span class="doc-badge">${DOCS_DATA[code].name}</span>`)
           .join("");
 
+        const [, koName, enName] = map.name.match(/^(.*?)\s*\((.*)\)$/) || [, map.name, ""];
+
         card.innerHTML = `
-          <div class="map-name">${map.name}</div>
+          <div class="map-name">
+            <span class="map-ko">${koName}</span>
+            <span class="map-en">${enName}</span>
+          </div>
           <div class="map-docs">${docBadges}</div>
         `;
 

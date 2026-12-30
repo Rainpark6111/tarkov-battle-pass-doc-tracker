@@ -840,10 +840,11 @@
         overflow: visible;
       }
 
-      .content-area {
-        flex: none;
-        overflow: visible;
-      }
+      /* 순서: 보상 목록 → 맵 목록 → 문서 보유량 */
+      .content-area { display: contents; }
+      .roadmap-scroll { order: 1; }
+      .sidebar { order: 2; }
+      .bottom-panel { order: 3; }
 
       /* 맵 목록: 가로 스와이프 스트립 */
       .sidebar {
@@ -854,6 +855,7 @@
         overflow-x: auto;
         overflow-y: hidden;
         border-right: none;
+        border-top: 1px solid var(--border-color);
         border-bottom: 1px solid var(--border-color);
         -webkit-overflow-scrolling: touch;
       }
@@ -870,7 +872,7 @@
       /* ----- ROADMAP ----- */
       .roadmap-scroll {
         flex: none;
-        height: clamp(380px, 62dvh, 620px);
+        height: auto;   /* 보상이 가장 많은 페이지에 맞춰 늘어난다 */
         padding: 10px 12px;
         gap: 12px;
         -webkit-overflow-scrolling: touch;
@@ -879,13 +881,10 @@
       .roadmap-column {
         width: min(86vw, 320px);
         min-width: min(86vw, 320px);
+        height: auto;
       }
 
-      .column-body {
-        overflow-y: auto;
-        min-height: 0;
-        -webkit-overflow-scrolling: touch;
-      }
+      .column-body { overflow: visible; }
 
       .edit-btn { padding: 4px 6px; margin: -4px -6px -4px 0; }
 
@@ -1080,7 +1079,7 @@
       { name: "삼림 (Woods)",          docs: ["Test", "Tech"] },
       { name: "그라운드 제로 (Ground Zero)", docs: ["User", "Med"] },
       { name: "실험실 (The Lab)",        docs: ["User", "Med"] },
-      { name: "End of the Line",          docs: ["Fin", "User", "Tech"] }
+      { name: "종착역 (End of the Line)", docs: ["Fin", "User", "Tech"] }
     ];
 
     // Fandom 파싱 실패 시 사용할 기본 데이터
@@ -1139,6 +1138,13 @@
     let currentEditReward = null;
 
     // 시즌 종료 시각 (UTC timestamp, ms)
+    /*
+     * 수동 종료 시각 (위키에 종료일이 없을 때만 사용, 위키에 값이 있으면 위키가 우선)
+     * 한국 시간 기준으로 적는다. 예: "2027-03-01 17:59:59"
+     * 비워두면("") 남은 시간이 "-- : -- : -- : --"로 표시된다.
+     */
+    const manual_end_time = "";
+
     let seasonEndTimestamp = null;
     let countdownInterval = null;
 
@@ -1485,17 +1491,29 @@
        COUNTDOWN
     ========================================================= */
 
+    // manual_end_time(한국 시간)을 타임스탬프로 바꾼다. 비었거나 형식이 틀리면 null.
+    function parseManualEndTime() {
+      const match = manual_end_time.trim().match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/);
+      if (!match) return null;
+
+      const timestamp = Date.parse(`${match[1]}T${match[2]}+09:00`);
+      return Number.isFinite(timestamp) ? timestamp : null;
+    }
+
     function updateSeasonCountdown() {
       const countdownEl = $("seasonCountdown");
       if (!countdownEl) return;
 
-      // 위키에 종료 날짜가 아직 없는 경우
-      if (!seasonEndTimestamp) {
+      // 위키 파싱값이 우선, 없으면 수동값을 사용한다.
+      const endTimestamp = seasonEndTimestamp || parseManualEndTime();
+
+      // 둘 다 없는 경우
+      if (!endTimestamp) {
         countdownEl.textContent = "-- : -- : -- : --";
         return;
       }
 
-      const diff = seasonEndTimestamp - Date.now();
+      const diff = endTimestamp - Date.now();
 
       if (diff <= 0) {
         countdownEl.textContent = "00 : 00 : 00 : 00";
@@ -1865,6 +1883,9 @@
           ? imgEl.getAttribute("data-src") || imgEl.getAttribute("data-lazy-src") || imgEl.getAttribute("src") || ""
           : "";
 
+        // 아이콘을 누르면 이동하는 아이템 페이지
+        const itemPage = getItemPageTitle(cells[1]?.querySelector("a"));
+
         // 가격
         const priceText = priceIndex >= 0
           ? cellText[priceIndex]
@@ -1880,11 +1901,90 @@
           name: rewardName,
           price,
           defaultCosts: { Fin: price },
-          icon: iconSrc
+          icon: toOriginalImage(iconSrc),
+          itemPage
         });
       });
 
       return { pages: parsedPages.filter(p => p.rewards.length > 0), rewardCount: rewardIndex };
+    }
+
+    /* ----- 고화질 아이콘: 아이콘이 연결된 아이템 페이지의 대표 이미지 사용 ----- */
+
+    const ICON_CACHE_KEY = "eft_hires_icons_v1";
+    const ICON_CACHE_MS = 7 * 24 * 60 * 60 * 1000;   // 7일마다 다시 확인
+
+    // 축소판 주소에서 크기 지정 부분을 빼면 원본 이미지가 된다.
+    const toOriginalImage = url => url.replace(/\/scale-to-width-down\/\d+/, "");
+
+    // 아이콘 링크에서 아이템 페이지 이름을 꺼낸다. 업로드/파일 링크나 문단 링크(#)는 제외.
+    function getItemPageTitle(link) {
+      const match = (link?.getAttribute("href") || "").match(/\/wiki\/([^?#]+)$/);
+      if (!match) return "";
+
+      const title = decodeURIComponent(match[1]);
+      return /^(Special|File):/i.test(title) ? "" : title;
+    }
+
+    async function fetchItemImage(title) {
+      const page = encodeURIComponent(title);
+      let html = "";
+
+      try {
+        const text = await fetchText(
+          `https://escapefromtarkov.fandom.com/api.php?action=parse&page=${page}&redirects=1&prop=text&format=json&origin=*`,
+          `아이콘(${title})`, []
+        );
+        html = JSON.parse(text)?.parse?.text?.["*"] || "";
+      } catch (e) {
+        html = await fetchFandomJsonp(`${page}&redirects=1`).catch(() => "");
+      }
+
+      const img = new DOMParser()
+        .parseFromString(html, "text/html")
+        .querySelector("td.va-infobox-mainimage-image img");
+      const src = img?.getAttribute("data-src") || img?.getAttribute("src") || "";
+
+      return src.startsWith("https://") ? toOriginalImage(src) : "";
+    }
+
+    function setRewardIcon(reward, url) {
+      reward.icon = url;
+      document.querySelectorAll(`img[data-reward-id="${reward.id}"]`).forEach(img => { img.src = url; });
+    }
+
+    // 저장해 둔 주소는 바로 적용하고, 없는 것만 아이템 페이지에서 가져온다.
+    async function upgradeRewardIcons(data) {
+      let cache = {};
+      try { cache = JSON.parse(localStorage.getItem(ICON_CACHE_KEY) || "{}"); } catch (e) {}
+
+      const pending = new Map();   // 페이지 이름 → 해당 보상들
+
+      data.pages.flatMap(p => p.rewards).forEach(reward => {
+        if (!reward.itemPage) return;
+
+        const saved = cache[reward.itemPage];
+        if (saved) reward.icon = saved.url;
+
+        if (!saved || Date.now() - saved.savedAt > ICON_CACHE_MS) {
+          if (!pending.has(reward.itemPage)) pending.set(reward.itemPage, []);
+          pending.get(reward.itemPage).push(reward);
+        }
+      });
+
+      saveFandomCache(data);
+
+      // JSONP 호출이 겹치지 않도록 하나씩 가져온다.
+      for (const [title, rewards] of pending) {
+        const url = await fetchItemImage(title);
+        if (!url) continue;   // 실패하면 표의 아이콘을 그대로 사용
+
+        rewards.forEach(reward => setRewardIcon(reward, url));
+        cache[title] = { url, savedAt: Date.now() };
+
+        try { localStorage.setItem(ICON_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
+        saveFandomCache(data);
+      }
     }
 
     async function fetchFandomBattlePass() {
@@ -1943,7 +2043,8 @@
 
         if (pages.length > 0) {
           roadmapPages = pages;
-          saveFandomCache({ pages, seasonName, seasonEnd, seasonKey: currentSeasonKey, dailyLimits });
+          // 고화질 아이콘은 화면 표시를 늦추지 않도록 기다리지 않고 처리한다.
+          upgradeRewardIcons({ pages, seasonName, seasonEnd, seasonKey: currentSeasonKey, dailyLimits });
           hideDataStatus();
           console.info(`BattlePass 파싱 완료: ${pages.length}개 페이지, ${rewardCount}개 보상`);
         } else {
@@ -2099,7 +2200,7 @@ function setupHorizontalWheel() {
         </div>
 
         <div class="reward-img-container">
-          <img src="${reward.icon || NO_ICON}" alt="${reward.name}" onerror="this.onerror=null;this.src=NO_ICON">
+          <img data-reward-id="${reward.id}" src="${reward.icon || NO_ICON}" alt="${reward.name}" onerror="this.onerror=null;this.src=NO_ICON">
         </div>
 
         <div class="reward-costs">${costTags}</div>

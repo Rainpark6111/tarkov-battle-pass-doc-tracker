@@ -358,6 +358,7 @@
     /* PC는 "한글 (English)" 한 줄 표기 */
     .map-en::before { content: "("; }
     .map-en::after { content: ")"; }
+    .map-en:empty { display: none; }
 
     .map-docs {
       font-size: 0.75rem;
@@ -882,25 +883,6 @@
     }
 
     /* =========================================================
-       PC: 보상 목록 아래 공백을 줄여 문서 패널에 주고,
-       문서 상자 위(제목 줄)와 아래의 간격을 같게 맞춘다.
-       (화면이 낮으면 보상 카드가 잘리므로 적용하지 않는다)
-    ========================================================= */
-    @media (min-width: 901px) and (min-height: 850px) {
-      /* 하단 여백 = 제목 줄과의 간격(gap)과 같은 6px. 남는 높이는 상자 위아래로 똑같이 나뉜다. */
-      .bottom-panel { padding-bottom: 6px; }
-    }
-
-    @media (min-width: 1367px) and (min-height: 850px) {
-      .bottom-panel { height: 249px; }                 /* 205px + 44px */
-    }
-
-    /* 1366px 이하는 패널 높이가 내용에 맞춰지므로 상자 위아래에 같은 여백을 준다. */
-    @media (min-width: 901px) and (max-width: 1366px) and (min-height: 850px) {
-      .docs-grid { margin: 20px 0; }
-    }
-
-    /* =========================================================
        RESPONSIVE (TABLET / MOBILE)
        - 900px 이하: 데스크톱 고정 레이아웃(100vh, 좌측 사이드바)을
          세로로 쌓고 페이지 자체가 스크롤되도록 변경
@@ -1226,7 +1208,8 @@
       '<text x="110" y="122" fill="#888" font-family="sans-serif" font-size="34" text-anchor="middle">NO ICON</text></svg>'
     );
 
-    const MAPS_DATA = [
+    // 위키의 "Name / Locations" 표를 읽지 못할 때 쓰는 기본값. 맵의 한글 이름과 표시 순서도 여기를 따른다.
+    const DEFAULT_MAPS_DATA = [
       { name: "세관 (Customs)",          docs: ["Fin", "Proj"] },
       { name: "타르코프 시내 (Streets of Tarkov)", docs: ["Fin", "User"] },
       { name: "인터체인지 (Interchange)",    docs: ["Fin", "Blue"] },
@@ -1241,6 +1224,8 @@
       { name: "실험실 (The Lab)",        docs: ["User", "Med"] },
       { name: "종착역 (End of the Line)", docs: ["Fin", "User", "Tech"] }
     ];
+
+    let MAPS_DATA = DEFAULT_MAPS_DATA;
 
     // Fandom 파싱 실패 시 사용할 기본 데이터
     let roadmapPages = [
@@ -2019,6 +2004,7 @@
     }
 
     function refreshView() {
+      renderMapList();
       renderDocsGrid();
       updateHighlights();
       renderRoadmap(true);
@@ -2040,6 +2026,8 @@
       userInventory = loadStore(storeKey("eft_user_inventory"));
       claimedRewards = loadStore(storeKey("eft_claimed_rewards"));
       roadmapPages = season.pages;
+      MAPS_DATA = season.maps || DEFAULT_MAPS_DATA;
+      if (!MAPS_DATA.some(map => map.name === selectedMap)) selectedMap = null;
 
       setSeasonName(season.name);
       setSeasonEndTimestamp(season.end);
@@ -2119,6 +2107,59 @@
       return result.sort((a, b) => b.number - a.number);
     }
 
+    /* ----- 문서별 획득 장소 표 (Name / Locations) ----- */
+
+    // 위키의 문서 이름 앞부분 → 문서 코드
+    const DOC_NAME_PATTERNS = [
+      [/^blueprints/i, "Blue"], [/^financial/i, "Fin"], [/^medical/i, "Med"], [/^pmc/i, "PMC"],
+      [/^project/i, "Proj"], [/^technical/i, "Tech"], [/^test/i, "Test"], [/^user/i, "User"]
+    ];
+
+    const mapKey = name => name.toLowerCase().replace(/^the\s+/, "").trim();
+
+    function parseMapDocs(seasonDoc) {
+      const table = [...seasonDoc.querySelectorAll("table")].find(t => {
+        const headers = [...t.querySelectorAll("tr:first-child > th, tr:first-child > td")].map(c => cleanText(c).toLowerCase());
+        return headers.includes("name") && headers.includes("locations");
+      });
+      if (!table) return null;
+
+      const found = new Map();   // 맵 키 → { en, docs }
+
+      table.querySelectorAll("tr").forEach(tr => {
+        const cells = tr.querySelectorAll(":scope > th, :scope > td");
+        if (cells.length < 2) return;
+
+        const code = DOC_NAME_PATTERNS.find(([re]) => re.test(cleanText(cells[0])))?.[1];
+        if (!code) return;
+
+        cleanText(cells[1]).replace(/\[[^\]]*\]/g, "").split(",").map(v => v.trim()).filter(Boolean).forEach(en => {
+          const key = mapKey(en);
+          if (!found.has(key)) found.set(key, { en, docs: new Set() });
+          found.get(key).docs.add(code);
+        });
+      });
+
+      if (!found.size) return null;
+
+      const docsInOrder = set => Object.keys(DOCS_DATA).filter(code => set.has(code));
+      const result = [];
+
+      // 알고 있는 맵은 기존 순서와 한글 이름을 유지한다.
+      DEFAULT_MAPS_DATA.forEach(map => {
+        const key = mapKey(map.name.match(/\((.*)\)$/)?.[1] || map.name);
+        if (!found.has(key)) return;
+
+        result.push({ name: map.name, docs: docsInOrder(found.get(key).docs) });
+        found.delete(key);
+      });
+
+      // 새로 추가된 맵은 영어 이름 그대로 뒤에 붙인다. (위키 값은 HTML로 쓰이지 않게 기호를 제거)
+      found.forEach(({ en, docs }) => result.push({ name: en.replace(/[<>&"]/g, ""), docs: docsInOrder(docs) }));
+
+      return result;
+    }
+
     // 보상 표를 읽을 수 있는 시즌만 반환한다. (예고만 된 시즌은 제외)
     function parseSeasons(doc) {
       const parsed = [];
@@ -2138,6 +2179,7 @@
           name: extractSeasonName(seasonDoc) || (number ? `Season ${number}` : ""),
           end: extractSeasonEndDate(seasonDoc, isPast),
           limits: extractDailyLimits(seasonDoc),
+          maps: parseMapDocs(seasonDoc),
           pages
         });
       });

@@ -450,9 +450,13 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 10px;
-      overflow-y: hidden;
+      overflow-x: hidden;
+      overflow-y: auto;   /* 필요 문서가 많아 카드가 길어지면 세로 스크롤 */
+      min-height: 0;
       flex: 1;
       align-content: start;
+      scrollbar-width: thin;
+      scrollbar-color: #555d6d transparent;
     }
 
     /* ===== REWARD CARD ===== */
@@ -2508,6 +2512,24 @@ function setupHorizontalWheel() {
 
   container.addEventListener("wheel", event => {
     if (event.shiftKey || event.ctrlKey) return;
+
+    // 세로 스크롤이 남은 페이지 위에서는 브라우저 기본 스크롤을 그대로 둔다.
+    // 끝까지 내렸거나 올렸으면 기존처럼 좌우로 이동한다.
+    const body = event.target.closest(".roadmap-column")?.querySelector(".column-body");
+    if (body && body.scrollHeight > body.clientHeight + 1 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+      const canScroll = event.deltaY > 0
+        ? body.scrollTop + body.clientHeight < body.scrollHeight - 1
+        : body.scrollTop > 0;
+
+      if (canScroll) {
+        if (!body.contains(event.target)) {   // 페이지 제목 위에서 굴린 경우
+          event.preventDefault();
+          body.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+        }
+        return;
+      }
+    }
+
     event.preventDefault();
 
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.clientWidth : 1;
@@ -2632,7 +2654,11 @@ function setupHorizontalWheel() {
       if (fullyClaimed) col.classList.add("page-claimed");
 
       // 페이지 영역 클릭 → 페이지 전체 보상 토글
-      col.addEventListener("click", () => togglePageClaim(p));
+      col.addEventListener("click", event => {
+        const t = event.target;
+        if (t.classList.contains("column-body") && event.offsetX >= t.clientWidth) return;   // 스크롤바
+        togglePageClaim(p);
+      });
 
       const header = document.createElement("div");
       header.className = "column-header";
@@ -2663,10 +2689,12 @@ function setupHorizontalWheel() {
     function renderRoadmap(isInitialLoad = false) {
       const container = $("roadmapContainer");
       const currentScrollLeft = container.scrollLeft;
+      const columnTops = isInitialLoad ? [] : [...container.querySelectorAll(".column-body")].map(el => el.scrollTop);
 
       hideRewardPreview();
       container.innerHTML = "";
       roadmapPages.forEach(p => container.appendChild(createPageColumn(p)));
+      container.querySelectorAll(".column-body").forEach((el, i) => { el.scrollTop = columnTops[i] || 0; });
 
       requestAnimationFrame(() => {
         if (isInitialLoad) {
@@ -2922,20 +2950,10 @@ function setupHorizontalWheel() {
       window.scrollTo(0, 0);
     }
 
-    // 맵 목록이나 보상 목록이 영역 높이를 넘는 길이(px, 축소 전 기준)
+    // 맵 목록이 영역 높이를 넘는 길이(px). 보상 목록은 PC처럼 페이지 안에서 스크롤한다.
     function getVerticalOverflow() {
       const sidebar = $("mapList");
-      let overflow = sidebar.scrollHeight - sidebar.clientHeight;
-
-      document.querySelectorAll(".roadmap-column").forEach(column => {
-        const last = column.querySelector(".column-body")?.lastElementChild;
-        if (!last) return;
-
-        const over = (last.getBoundingClientRect().bottom - column.getBoundingClientRect().bottom) / uiScale + 10;
-        overflow = Math.max(overflow, over);
-      });
-
-      return Math.ceil(overflow);
+      return sidebar.scrollHeight - sidebar.clientHeight;
     }
 
     function fitTabletLayout() {

@@ -2010,8 +2010,7 @@
       renderRoadmap(true);
       calculateRequirements();
       startSeasonCountdown();
-      fittedAspect = 0;   // 내용이 바뀌었으므로 크기를 다시 맞춘다
-      scheduleFit();
+      requestAnimationFrame(fitTabletLayout);   // 내용이 바뀌었으므로 크기를 다시 맞춘다
     }
 
     /* ----- 시즌 전환 ----- */
@@ -2473,7 +2472,7 @@ function scrollToFirstUnclaimedPage(behavior = "smooth") {
   if (!targetColumn) return;
 
   // flex gap 및 offsetLeft 오차 없이 정확한 상대 좌표 계산
-  const targetLeft = targetColumn.getBoundingClientRect().left - container.getBoundingClientRect().left + container.scrollLeft - 15;
+  const targetLeft = (targetColumn.getBoundingClientRect().left - container.getBoundingClientRect().left) / uiScale + container.scrollLeft - 15;
   const finalScroll = Math.max(0, targetLeft);
 
   // 진행 중인 휠 애니메이션 정지 및 타겟 위치 동기화
@@ -2604,12 +2603,18 @@ function setupHorizontalWheel() {
       const w = preview.offsetWidth;
       const h = preview.offsetHeight;
 
-      let x = event.clientX + gap;
-      let y = event.clientY + gap;
+      // 태블릿 축소 상태에서는 화면 좌표를 배치 좌표로 바꾼다.
+      const pointerX = event.clientX / uiScale;
+      const pointerY = event.clientY / uiScale;
+      const viewW = window.innerWidth / uiScale;
+      const viewH = window.innerHeight / uiScale;
+
+      let x = pointerX + gap;
+      let y = pointerY + gap;
 
       // 화면 밖으로 나가면 반대편으로 뒤집기
-      if (x + w > window.innerWidth - 8) x = event.clientX - w - gap;
-      if (y + h > window.innerHeight - 8) y = event.clientY - h - gap;
+      if (x + w > viewW - 8) x = pointerX - w - gap;
+      if (y + h > viewH - 8) y = pointerY - h - gap;
 
       preview.style.left = Math.max(8, x) + "px";
       preview.style.top = Math.max(8, y) + "px";
@@ -2858,40 +2863,76 @@ function setupHorizontalWheel() {
 
     /* =========================================================
        TABLET LANDSCAPE
-       태블릿 가로모드는 PC 크기의 화면으로 배치한 뒤, 기기 폭에 맞게 전체를 축소한다.
-       (viewport 설정은 터치 기기에서만 적용되고 PC 브라우저에는 영향이 없다)
+       태블릿 가로모드는 PC 크기(가로 1440px 이상)로 배치한 뒤 화면 폭에 맞게 전체를 축소한다.
+       viewport 설정은 무시하는 브라우저가 있어(삼성 인터넷 등), body를 직접 축소한다.
     ========================================================= */
 
     const PC_MIN_WIDTH = 1440;    // 문서 상자 8개가 한 줄에 들어가는 폭
     const PC_MIN_HEIGHT = 900;    // 맵 목록과 보상 3줄이 들어가는 높이
 
-    const viewportMeta = document.querySelector('meta[name="viewport"]');
-    const DEFAULT_VIEWPORT = viewportMeta.getAttribute("content");
-    let layoutWidth = 0;          // 0이면 기본(축소 안 함) 상태
-    let fittedAspect = 0;         // 마지막으로 맞춘 화면 비율 (0이면 다시 계산)
+    let uiScale = 1;              // 1이면 축소하지 않은 상태
+    const disabledMedia = new Map();
 
     function isTabletLandscape() {
-      return window.matchMedia("(any-pointer: coarse)").matches
+      const touch = navigator.maxTouchPoints > 0 || window.matchMedia("(any-pointer: coarse)").matches;
+      return touch
         && Math.min(screen.width, screen.height) >= 600    // 휴대폰 제외
         && window.innerWidth > window.innerHeight;
     }
 
-    function setLayoutWidth(width) {
-      layoutWidth = width;
-      const scale = Math.max(screen.width, screen.height) / width;
-      viewportMeta.setAttribute("content", width
-        ? `width=${width}, initial-scale=${scale.toFixed(4)}`
-        : DEFAULT_VIEWPORT);
+    // 축소 중에는 폭에 따라 바뀌는 태블릿/모바일용 CSS를 꺼서 PC 배치를 유지한다.
+    function setResponsiveRules(enabled) {
+      if (enabled) {
+        disabledMedia.forEach((text, rule) => { rule.media.mediaText = text; });
+        disabledMedia.clear();
+        return;
+      }
+
+      [...document.styleSheets].forEach(sheet => {
+        let rules;
+        try { rules = [...sheet.cssRules]; } catch (e) { return; }   // 외부 스타일시트는 건너뜀
+
+        rules.forEach(rule => {
+          if (rule.media && /width/.test(rule.media.mediaText) && !disabledMedia.has(rule)) {
+            disabledMedia.set(rule, rule.media.mediaText);
+            rule.media.mediaText = "not all";
+          }
+        });
+      });
     }
 
-    // 맵 목록이나 보상 목록이 화면 높이를 넘는 길이(px)
+    function applyScale(width, height) {
+      const body = document.body.style;
+
+      if (!width) {
+        uiScale = 1;
+        setResponsiveRules(true);
+        body.width = body.height = body.transform = body.transformOrigin = "";
+        document.documentElement.style.overflow = "";
+        return;
+      }
+
+      uiScale = window.innerWidth / width;
+      setResponsiveRules(false);
+      body.width = `${width}px`;
+      body.height = `${height}px`;
+      body.transformOrigin = "0 0";
+      body.transform = `scale(${uiScale})`;
+      document.documentElement.style.overflow = "hidden";
+      window.scrollTo(0, 0);
+    }
+
+    // 맵 목록이나 보상 목록이 영역 높이를 넘는 길이(px, 축소 전 기준)
     function getVerticalOverflow() {
       const sidebar = $("mapList");
       let overflow = sidebar.scrollHeight - sidebar.clientHeight;
 
       document.querySelectorAll(".roadmap-column").forEach(column => {
         const last = column.querySelector(".column-body")?.lastElementChild;
-        if (last) overflow = Math.max(overflow, last.getBoundingClientRect().bottom + 10 - column.getBoundingClientRect().bottom);
+        if (!last) return;
+
+        const over = (last.getBoundingClientRect().bottom - column.getBoundingClientRect().bottom) / uiScale + 10;
+        overflow = Math.max(overflow, over);
       });
 
       return Math.ceil(overflow);
@@ -2901,26 +2942,23 @@ function setupHorizontalWheel() {
       // 입력 중에는 화면 키보드 때문에 높이가 바뀌므로 다시 맞추지 않는다.
       if (document.activeElement?.tagName === "INPUT") return;
 
-      if (!isTabletLandscape()) {
-        if (layoutWidth) setLayoutWidth(0);
+      const aspect = window.innerWidth / window.innerHeight;
+      let width = Math.round(Math.max(PC_MIN_WIDTH, PC_MIN_HEIGHT * aspect));
+
+      // 태블릿 가로가 아니거나, 화면이 이미 PC 크기면 축소하지 않는다.
+      if (!isTabletLandscape() || width <= window.innerWidth) {
+        applyScale(0);
         return;
       }
 
-      const aspect = window.innerWidth / window.innerHeight;   // 축소해도 비율은 같다
-      const width = Math.round(Math.max(PC_MIN_WIDTH, PC_MIN_HEIGHT * aspect));
-      // 비율이 그대로면 유지한다. (아래에서 늘린 폭이 되돌아가며 반복되는 것을 막는다)
-      if (!layoutWidth || Math.abs(aspect - fittedAspect) > 0.03) {
-        fittedAspect = aspect;
-        if (width !== layoutWidth) setLayoutWidth(width);
-      }
+      applyScale(width, Math.round(width / aspect));
 
       // 그래도 넘치면(보상이 많은 시즌 등) 더 축소한다.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        const overflow = getVerticalOverflow();
-        if (overflow > 0 && layoutWidth && layoutWidth < PC_MIN_WIDTH * 2) {
-          setLayoutWidth(Math.round(layoutWidth + overflow * aspect));
-        }
-      }));
+      const overflow = getVerticalOverflow();
+      if (overflow > 0) {
+        width = Math.min(PC_MIN_WIDTH * 2, Math.round(width + overflow * aspect));
+        applyScale(width, Math.round(width / aspect));
+      }
     }
 
     let fitTimer = null;
@@ -2930,10 +2968,7 @@ function setupHorizontalWheel() {
     };
 
     window.addEventListener("resize", scheduleFit);
-    window.addEventListener("orientationchange", () => {
-      if (layoutWidth) setLayoutWidth(0);   // 회전하면 처음부터 다시 계산
-      scheduleFit();
-    });
+    window.addEventListener("orientationchange", scheduleFit);
 
     /* =========================================================
        START

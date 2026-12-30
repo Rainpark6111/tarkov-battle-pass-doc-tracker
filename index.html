@@ -2745,6 +2745,15 @@ function setupHorizontalWheel() {
       document.querySelector('[data-modal-code="Fin"]').value = Math.max(0, allowed - valueOf(input));
     });
 
+    // 비용 입력칸에 커서가 들어가면 0을 지우고, 빈 채로 나가면 다시 0을 채운다.
+    $("modalGrid").addEventListener("focusin", event => {
+      if (event.target.dataset.modalCode && event.target.value === "0") event.target.value = "";
+    });
+
+    $("modalGrid").addEventListener("focusout", event => {
+      if (event.target.dataset.modalCode && event.target.value === "") event.target.value = "0";
+    });
+
     function closeModal() {
       $("editModal").style.display = "none";
       currentEditReward = null;

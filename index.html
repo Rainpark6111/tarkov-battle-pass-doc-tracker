@@ -111,6 +111,65 @@
       letter-spacing: 0;
     }
 
+    /* ===== SEASON SWITCHER ===== */
+    .season-switch { position: relative; display: inline-flex; align-self: center; width: fit-content; }
+
+    button#seasonName {
+      position: relative;
+      background: none;
+      border: none;
+      padding: 2px 12px 2px 0;
+      font-family: inherit;
+      text-align: left;
+      cursor: default;
+    }
+
+    .season-switch.switchable button#seasonName { cursor: pointer; }
+
+    /* 시즌명 오른쪽 아래의 작은 역삼각형 */
+    .season-switch.switchable button#seasonName::after {
+      content: "";
+      position: absolute;
+      right: 0;
+      bottom: 3px;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-top: 5px solid #fff;
+    }
+
+    .season-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      z-index: 1100;
+      display: flex;
+      flex-direction: column;
+      min-width: 100%;
+      padding: 4px;
+      background: var(--panel-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      box-shadow: 0 8px 22px rgba(0,0,0,0.5);
+    }
+
+    .season-menu[hidden] { display: none; }
+
+    .season-menu button {
+      background: none;
+      border: none;
+      border-radius: 4px;
+      padding: 9px 12px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 0.85rem;
+      text-align: left;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .season-menu button:hover { background: var(--card-bg); }
+    .season-menu button.active { color: var(--accent-color); font-weight: bold; }
+
     /* ===== HEADER RIGHT (RESET BUTTON + PROGRESS + COUNTDOWN) ===== */
     .header-right {
       margin-left: auto;
@@ -820,6 +879,9 @@
       }
 
       #seasonName { font-size: 0.8rem; margin-left: 0; }
+      .season-switch { flex-basis: 100%; }
+      button#seasonName { white-space: normal; min-width: 0; max-width: 100%; }
+      .season-menu { left: auto; right: 0; min-width: max-content; }
 
       .header-right {
         margin-left: 0;
@@ -963,7 +1025,10 @@
 
     <h1>
       Tarkov Battle Pass Calculator
-      <span id="seasonName" class="season-name"></span>
+      <span class="season-switch" id="seasonSwitch">
+        <button type="button" id="seasonName" class="season-name" aria-haspopup="true" aria-expanded="false"></button>
+        <div class="season-menu" id="seasonMenu" hidden></div>
+      </span>
     </h1>
 
     <div class="header-right">
@@ -1148,11 +1213,6 @@
     let seasonEndTimestamp = null;
     let countdownInterval = null;
 
-    // 위키에서 파싱한 현재 시즌 식별값 (파싱 실패 시 빈 문자열)
-    let currentSeasonKey = "";
-
-    const SEASON_KEY_STORAGE = "eft_season_key";
-
     const $ = id => document.getElementById(id);
     const cleanText = el => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
     const getCosts = reward => userCosts[reward.id] || reward.defaultCosts;
@@ -1162,44 +1222,39 @@
     ========================================================= */
 
     /*
-     * 수동 초기화: 클레임 상태와 문서 보유량만 초기화한다.
-     * Edit Costs로 수정한 재화(userCosts)는 그대로 유지한다.
+     * 시즌별 저장: 보상 id(p1_1 등)가 시즌마다 겹치므로 저장 키를 시즌 번호로 나눈다.
+     * 새 시즌은 빈 상태에서 시작하고, 이전 시즌의 진행도는 그대로 남는다.
      */
+    let seasons = [];              // 최신 시즌이 맨 앞
+    let activeSeasonNumber = 0;
+
+    const STORE_BASES = ["eft_user_costs", "eft_user_inventory", "eft_claimed_rewards"];
+    const storeKey = base => activeSeasonNumber ? `${base}_s${activeSeasonNumber}` : base;
+
+    // 시즌 구분 없이 저장하던 기존 데이터를 해당 시즌의 키로 한 번만 옮긴다.
+    function migrateLegacyStore(latestNumber) {
+      const savedSeason = localStorage.getItem("eft_season_key")?.match(/Season\s+(\d+)/i)?.[1];
+      const number = Number(savedSeason) || latestNumber;
+      if (!number) return;
+
+      STORE_BASES.forEach(base => {
+        const value = localStorage.getItem(base);
+        if (value === null) return;
+
+        if (localStorage.getItem(`${base}_s${number}`) === null) {
+          localStorage.setItem(`${base}_s${number}`, value);
+        }
+        localStorage.removeItem(base);
+      });
+    }
+
+    // 초기화 버튼: 현재 시즌의 클레임과 보유량만 지운다. Edit Costs 수정값은 유지한다.
     function resetClaimsAndInventory() {
       claimedRewards = {};
       userInventory = {};
 
-      saveStore("eft_claimed_rewards", claimedRewards);
-      saveStore("eft_user_inventory", userInventory);
-    }
-
-    /*
-     * 시즌 변경 시 초기화: 클레임, 보유량, 수정한 재화까지 모두 기본값으로 되돌린다.
-     */
-    function resetAllProgress() {
-      resetClaimsAndInventory();
-
-      userCosts = {};
-      saveStore("eft_user_costs", userCosts);
-    }
-
-    /*
-     * 저장된 시즌 식별값과 현재 파싱한 시즌이 다르면 전체 초기화한다.
-     * - 시즌을 파싱하지 못한 경우(currentSeasonKey 없음)에는 아무것도 하지 않는다.
-     * - 저장된 식별값이 없는 최초 실행에서는 기존 데이터를 유지하고 식별값만 저장한다.
-     * 초기화가 일어났으면 true를 반환한다.
-     */
-    function checkSeasonChange() {
-      if (!currentSeasonKey) return false;
-
-      const savedKey = localStorage.getItem(SEASON_KEY_STORAGE);
-      localStorage.setItem(SEASON_KEY_STORAGE, currentSeasonKey);
-
-      if (!savedKey || savedKey === currentSeasonKey) return false;
-
-      resetAllProgress();
-      console.info(`시즌 변경 감지: "${savedKey}" → "${currentSeasonKey}", 전체 진행도를 초기화했습니다.`);
-      return true;
+      saveStore(storeKey("eft_claimed_rewards"), claimedRewards);
+      saveStore(storeKey("eft_user_inventory"), userInventory);
     }
 
     function handleResetButtonClick() {
@@ -1226,17 +1281,9 @@
 
       await fetchFandomBattlePass();
 
-      // 시즌이 바뀌었다면 전체 초기화 후 보유량 UI를 다시 그린다.
-      if (checkSeasonChange()) {
-        renderDocsGrid();
-        updateHighlights();
-      }
-
-      // 최초 진입 시 isInitialLoad 플래그(true) 전달
-      renderRoadmap(true);
-      calculateRequirements();
+      // 선택된 시즌의 저장 데이터로 화면 전체를 다시 그린다.
+      refreshView();
       setupHorizontalWheel();
-      startSeasonCountdown();
     }
 
     /* =========================================================
@@ -1343,7 +1390,7 @@
 
         input.addEventListener("change", e => {
           userInventory[code] = parseInt(e.target.value) || 0;
-          saveStore("eft_user_inventory", userInventory);
+          saveStore(storeKey("eft_user_inventory"), userInventory);
           calculateRequirements();
         });
 
@@ -1397,7 +1444,7 @@
 
     function setSeasonName(seasonName) {
       const el = $("seasonName");
-      if (el) el.textContent = seasonName ? `(${seasonName})` : "";
+      if (el) el.textContent = seasonName || "";
     }
 
     /* =========================================================
@@ -1408,7 +1455,7 @@
      * "... ends on December 7, 2026." 문장을 찾아 종료 시각을 만든다.
      * 종료 시간이 따로 제공되지 않으므로 해당 날짜 11:59:59 (UTC+3, 한국 시간 17:59:59)를 사용한다.
      */
-    function extractSeasonEndDate(doc) {
+    function extractSeasonEndDate(doc, isPast = false) {
       const candidates = [...doc.querySelectorAll("p")].map(cleanText).filter(Boolean);
 
       if (doc.body) {
@@ -1421,7 +1468,9 @@
       };
 
       for (const text of candidates) {
-        const match = text.match(/\bends\s+on\s+([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\b/i);
+        const match = text.match(isPast
+          ? /\bend(?:s|ed)\s+on\s+([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\b/i
+          : /\bends\s+on\s+([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\b/i);
         if (!match) continue;
 
         const month = monthMap[match[1].toLowerCase()];
@@ -1476,9 +1525,7 @@
     }
 
     function applyDailyLimits(limits) {
-      if (!limits) return;
-
-      dailyLimits = { ...dailyLimits, ...limits };
+      dailyLimits = { ...DEFAULT_DAILY_LIMITS, ...limits };
 
       const targets = { pve: "limitPve", pvp: "limitPvp", seasonal: "limitSeasonal" };
       Object.keys(targets).forEach(key => {
@@ -1504,8 +1551,9 @@
       const countdownEl = $("seasonCountdown");
       if (!countdownEl) return;
 
-      // 위키 파싱값이 우선, 없으면 수동값을 사용한다.
-      const endTimestamp = seasonEndTimestamp || parseManualEndTime();
+      // 위키 파싱값이 우선, 없으면 수동값(최신 시즌에만 해당)을 사용한다.
+      const isLatest = !seasons.length || activeSeasonNumber === seasons[0].number;
+      const endTimestamp = seasonEndTimestamp || (isLatest ? parseManualEndTime() : null);
 
       // 둘 다 없는 경우
       if (!endTimestamp) {
@@ -1587,7 +1635,7 @@
     // MediaWiki의 callback 파라미터(JSONP)를 이용한 로딩
     function fetchFandomJsonp(encodedPage) {
       return new Promise((resolve, reject) => {
-        const cbName = `__fandomCb_${Date.now()}`;
+        const cbName = `__fandomCb_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
         const script = document.createElement("script");
         let done = false;
 
@@ -1686,7 +1734,19 @@
 
     function loadFandomCache() {
       try {
-        return JSON.parse(localStorage.getItem(FANDOM_CACHE_KEY) || "null");
+        const cache = JSON.parse(localStorage.getItem(FANDOM_CACHE_KEY) || "null");
+
+        // 시즌 하나만 저장하던 이전 형식
+        if (cache?.pages) {
+          cache.seasons = [{
+            number: Number(cache.seasonName?.match(/Season\s+(\d+)/i)?.[1] || 0),
+            name: cache.seasonName || "",
+            end: cache.seasonEnd,
+            limits: cache.dailyLimits,
+            pages: cache.pages
+          }];
+        }
+        return cache;
       } catch (e) {
         return null;
       }
@@ -1743,12 +1803,10 @@
       const cache = loadFandomCache();
       let msg = `⚠ 위키 데이터를 불러오지 못했습니다 (${headline}). `;
 
-      if (cache?.pages?.length) {
-        roadmapPages = cache.pages;
-        if (cache.seasonName) setSeasonName(cache.seasonName);
-        if (cache.seasonEnd) setSeasonEndTimestamp(cache.seasonEnd);
-        if (cache.dailyLimits) applyDailyLimits(cache.dailyLimits);
-        currentSeasonKey = cache.seasonKey || currentSeasonKey;
+      if (cache?.seasons?.length) {
+        seasons = cache.seasons;
+        migrateLegacyStore(seasons[0].number);
+        selectSeason(activeSeasonNumber);
         msg += `마지막으로 저장된 데이터(${new Date(cache.savedAt).toLocaleString()})를 표시 중입니다.`;
       } else {
         msg += "기본 내장 데이터를 표시 중입니다.";
@@ -1764,47 +1822,132 @@
     async function retryFandom() {
       showDataStatus("위키 데이터를 다시 불러오는 중...");
       await fetchFandomBattlePass();
+      refreshView();
+    }
 
-      if (checkSeasonChange()) {
-        renderDocsGrid();
-        updateHighlights();
-      }
-
+    function refreshView() {
+      renderDocsGrid();
+      updateHighlights();
       renderRoadmap(true);
       calculateRequirements();
       startSeasonCountdown();
     }
+
+    /* ----- 시즌 전환 ----- */
+
+    // 보던 시즌이 목록에 있으면 유지하고, 없으면 최신 시즌을 선택한다.
+    function selectSeason(number) {
+      const season = seasons.find(s => s.number === number) || seasons[0];
+      if (!season) return;
+
+      activeSeasonNumber = season.number;
+      userCosts = loadStore(storeKey("eft_user_costs"));
+      userInventory = loadStore(storeKey("eft_user_inventory"));
+      claimedRewards = loadStore(storeKey("eft_claimed_rewards"));
+      roadmapPages = season.pages;
+
+      setSeasonName(season.name);
+      setSeasonEndTimestamp(season.end);
+      applyDailyLimits(season.limits);
+      renderSeasonMenu();
+      upgradeRewardIcons(season.pages);
+    }
+
+    function toggleSeasonMenu(open) {
+      const menu = $("seasonMenu");
+      menu.hidden = !(open && seasons.length > 1);
+      $("seasonName").setAttribute("aria-expanded", String(!menu.hidden));
+    }
+
+    function renderSeasonMenu() {
+      $("seasonSwitch").classList.toggle("switchable", seasons.length > 1);
+
+      const menu = $("seasonMenu");
+      menu.textContent = "";
+
+      seasons.forEach(season => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = season.name;
+        button.classList.toggle("active", season.number === activeSeasonNumber);
+
+        button.addEventListener("click", () => {
+          toggleSeasonMenu(false);
+          if (season.number === activeSeasonNumber) return;
+
+          selectSeason(season.number);
+          refreshView();
+        });
+
+        menu.appendChild(button);
+      });
+    }
+
+    $("seasonName").addEventListener("click", () => toggleSeasonMenu($("seasonMenu").hidden));
+
+    document.addEventListener("click", event => {
+      if (!event.target.closest("#seasonSwitch")) toggleSeasonMenu(false);
+    }, true);
+
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") toggleSeasonMenu(false);
+    });
 
     /*
      * 위키는 시즌별로 h2 항목을 나눠 둔다 (예: "Season 2: UNTAR Control").
      * 시즌 번호가 가장 큰 항목의 내용만 담은 새 문서를 만들어 반환한다.
      * 시즌 항목이 없으면 원본 문서를 그대로 반환한다.
      */
-    function getLatestSeasonDoc(doc) {
-      let latest = null;
-      let latestNumber = 0;
+    function getSeasonDocs(doc) {
+      const result = [];
 
       doc.querySelectorAll("h2").forEach(h2 => {
         const number = Number(cleanText(h2).match(/\bSeason\s+(\d+)\b/i)?.[1] || 0);
-        if (number > latestNumber) {
-          latest = h2;
-          latestNumber = number;
+        if (!number) return;
+
+        const section = document.implementation.createHTMLDocument("");
+        const start = h2.closest(".mw-heading") || h2;
+
+        // 다음 h2가 나오기 전까지가 해당 시즌의 내용이다.
+        // 요소 사이의 줄바꿈 텍스트도 함께 복사해야 앞뒤 단어가 붙지 않는다.
+        for (let node = start; node; node = node.nextSibling) {
+          if (node !== start && node.nodeType === 1 && (node.matches("h2") || node.querySelector(":scope > h2"))) break;
+          section.body.appendChild(section.importNode(node, true));
         }
+
+        result.push({ number, doc: section });
       });
 
-      if (!latest) return doc;
+      // 시즌 항목이 없으면 문서 전체를 하나의 시즌으로 본다.
+      if (!result.length) return [{ number: 0, doc }];
 
-      const section = document.implementation.createHTMLDocument("");
-      const start = latest.closest(".mw-heading") || latest;
+      return result.sort((a, b) => b.number - a.number);
+    }
 
-      // 다음 h2가 나오기 전까지가 해당 시즌의 내용이다.
-      // 요소 사이의 줄바꿈 텍스트도 함께 복사해야 앞뒤 단어가 붙지 않는다.
-      for (let node = start; node; node = node.nextSibling) {
-        if (node !== start && node.nodeType === 1 && (node.matches("h2") || node.querySelector(":scope > h2"))) break;
-        section.body.appendChild(section.importNode(node, true));
-      }
+    // 보상 표를 읽을 수 있는 시즌만 반환한다. (예고만 된 시즌은 제외)
+    function parseSeasons(doc) {
+      const parsed = [];
 
-      return section;
+      getSeasonDocs(doc).forEach(({ number, doc: seasonDoc }) => {
+        const table = findBattlePassTable(seasonDoc);
+        if (!table) return;
+
+        const { pages } = parseBattlePassRows(table);
+        if (!pages.length) return;
+
+        // 지난 시즌은 "ended on"으로 적히므로, 최신 시즌이 아닐 때만 과거형도 읽는다.
+        const isPast = parsed.length > 0;
+
+        parsed.push({
+          number,
+          name: extractSeasonName(seasonDoc) || (number ? `Season ${number}` : ""),
+          end: extractSeasonEndDate(seasonDoc, isPast),
+          limits: extractDailyLimits(seasonDoc),
+          pages
+        });
+      });
+
+      return parsed;
     }
 
     // 헤더에 Level / Name / Price 열이 모두 있는 표가 보상 표다. (문서 획득 장소 표는 제외됨)
@@ -1883,8 +2026,16 @@
           ? imgEl.getAttribute("data-src") || imgEl.getAttribute("data-lazy-src") || imgEl.getAttribute("src") || ""
           : "";
 
-        // 아이콘을 누르면 이동하는 아이템 페이지
-        const itemPage = getItemPageTitle(cells[1]?.querySelector("a"));
+        // 아이콘 링크는 두 종류다.
+        // 1) 아이템 페이지로 이동 → 나중에 그 페이지의 대표 이미지를 가져온다.
+        // 2) 페이지 없이 이미지만 있는 경우 → 링크가 원본 이미지 주소다.
+        //    (위키에서 뜨는 모달창의 "See full size image"와 같은 주소)
+        const iconLink = cells[1]?.querySelector("a");
+        const iconHref = iconLink?.getAttribute("href") || "";
+        const fullImage = iconHref.startsWith("https://static.wikia.nocookie.net/") ? iconHref : "";
+        // 단, Dogtag 페이지의 대표 이미지는 기본 독택이므로 표의 아이콘을 그대로 쓴다.
+        const linkedPage = getItemPageTitle(iconLink);
+        const itemPage = /^Dogtag$/i.test(linkedPage) ? "" : linkedPage;
 
         // 가격
         const priceText = priceIndex >= 0
@@ -1901,7 +2052,7 @@
           name: rewardName,
           price,
           defaultCosts: { Fin: price },
-          icon: toOriginalImage(iconSrc),
+          icon: fullImage || toOriginalImage(iconSrc),
           itemPage
         });
       });
@@ -1950,17 +2101,19 @@
 
     function setRewardIcon(reward, url) {
       reward.icon = url;
+      // id가 시즌마다 겹치므로 지금 화면에 있는 보상일 때만 그림을 바꾼다.
+      if (!roadmapPages.some(p => p.rewards.includes(reward))) return;
       document.querySelectorAll(`img[data-reward-id="${reward.id}"]`).forEach(img => { img.src = url; });
     }
 
     // 저장해 둔 주소는 바로 적용하고, 없는 것만 아이템 페이지에서 가져온다.
-    async function upgradeRewardIcons(data) {
+    async function upgradeRewardIcons(pages) {
       let cache = {};
       try { cache = JSON.parse(localStorage.getItem(ICON_CACHE_KEY) || "{}"); } catch (e) {}
 
       const pending = new Map();   // 페이지 이름 → 해당 보상들
 
-      data.pages.flatMap(p => p.rewards).forEach(reward => {
+      pages.flatMap(p => p.rewards).forEach(reward => {
         if (!reward.itemPage) return;
 
         const saved = cache[reward.itemPage];
@@ -1972,7 +2125,7 @@
         }
       });
 
-      saveFandomCache(data);
+      saveFandomCache({ seasons });
 
       // JSONP 호출이 겹치지 않도록 하나씩 가져온다.
       for (const [title, rewards] of pending) {
@@ -1983,7 +2136,7 @@
         cache[title] = { url, savedAt: Date.now() };
 
         try { localStorage.setItem(ICON_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
-        saveFandomCache(data);
+        saveFandomCache({ seasons });
       }
     }
 
@@ -2000,57 +2153,20 @@
 
         const doc = new DOMParser().parseFromString(htmlText, "text/html");
 
-        // 가장 최신 시즌 항목만 사용한다.
-        const seasonDoc = getLatestSeasonDoc(doc);
+        const parsed = parseSeasons(doc);
 
-        // 시즌 이름
-        const seasonName = extractSeasonName(seasonDoc);
-        if (seasonName) setSeasonName(seasonName);
-
-        // 시즌 종료 시각
-        const seasonEnd = extractSeasonEndDate(seasonDoc);
-
-        if (seasonEnd) {
-          setSeasonEndTimestamp(seasonEnd);
-          console.info("시즌 종료 시간:", new Date(seasonEnd).toISOString());
-        } else {
-          setSeasonEndTimestamp(null);
-          console.warn("시즌 종료 날짜를 찾지 못했습니다.");
-        }
-
-        // 일일 획득 제한 (Limits 항목)
-        const parsedLimits = extractDailyLimits(seasonDoc);
-
-        if (parsedLimits) {
-          applyDailyLimits(parsedLimits);
-          console.info("일일 획득 제한:", dailyLimits);
-        } else {
-          console.warn("일일 획득 제한(Limits)을 찾지 못했습니다.");
-        }
-
-        // 시즌 식별값: 시즌 이름을 우선 사용하고, 없으면 종료 날짜로 대체한다.
-        currentSeasonKey = seasonName || (seasonEnd ? `end-${seasonEnd}` : "");
-
-        // 보상 테이블
-        const table = findBattlePassTable(seasonDoc);
-
-        if (!table) {
-          useFallbackData(errors, "BattlePass 표를 찾지 못함");
+        if (!parsed.length) {
+          errors.push("보상 표를 읽지 못함 (위키 표 구조 변경 가능성)");
+          useFallbackData(errors, "보상 데이터 해석 실패");
           return;
         }
 
-        const { pages, rewardCount } = parseBattlePassRows(table);
-
-        if (pages.length > 0) {
-          roadmapPages = pages;
-          // 고화질 아이콘은 화면 표시를 늦추지 않도록 기다리지 않고 처리한다.
-          upgradeRewardIcons({ pages, seasonName, seasonEnd, seasonKey: currentSeasonKey, dailyLimits });
-          hideDataStatus();
-          console.info(`BattlePass 파싱 완료: ${pages.length}개 페이지, ${rewardCount}개 보상`);
-        } else {
-          errors.push("표는 찾았지만 보상 행을 해석하지 못함 (위키 표 구조 변경 가능성)");
-          useFallbackData(errors, "보상 데이터 해석 실패");
-        }
+        seasons = parsed;
+        saveFandomCache({ seasons });
+        migrateLegacyStore(seasons[0].number);
+        selectSeason(activeSeasonNumber);
+        hideDataStatus();
+        console.info("BattlePass 파싱 완료:", seasons.map(s => `${s.name} (${s.pages.length}페이지)`).join(", "));
       } catch (err) {
         console.warn("Fandom Wiki fetch/parse failed, fallback to default.", err);
         errors.push(`파싱 오류: ${err.message}`);
@@ -2063,7 +2179,7 @@
     ========================================================= */
 
     function saveClaimed() {
-      saveStore("eft_claimed_rewards", claimedRewards);
+      saveStore(storeKey("eft_claimed_rewards"), claimedRewards);
     }
 
     function isPageFullyClaimed(page) {
@@ -2374,7 +2490,7 @@ function setupHorizontalWheel() {
     }
 
     function refreshAfterCostChange() {
-      saveStore("eft_user_costs", userCosts);
+      saveStore(storeKey("eft_user_costs"), userCosts);
       closeModal();
       renderRoadmap();
       calculateRequirements();

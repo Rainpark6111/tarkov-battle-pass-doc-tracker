@@ -185,6 +185,35 @@
       gap: 32px;
     }
 
+    .header-actions { display: flex; align-items: stretch; gap: 8px; }
+
+    /* 설정 내보내기 / 불러오기 아이콘 버튼 */
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      min-height: 32px;
+      background: transparent;
+      color: var(--text-dim);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .icon-btn:hover { color: var(--accent-color); border-color: var(--accent-color); }
+
+    .icon-btn svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
     .reset-progress-btn {
       background-color: transparent;
       color: #ff8a80;
@@ -1034,6 +1063,16 @@
 
       .map-card { width: 165px; padding: 8px; }
 
+      /* 좁은 화면에서 버튼 + 진행도 + 남은 시간이 넘치면 다음 줄로 */
+      .header-right { flex-wrap: wrap; gap: 6px; }
+      .header-actions { gap: 4px; }
+      .icon-btn { width: 30px; }
+      .reset-progress-btn { padding: 8px; }
+      #progressCount,
+      #seasonCountdown { font-size: 0.85rem; letter-spacing: 0; }
+      .progress-title,
+      .season-countdown-title { letter-spacing: 0; }
+
       /* ----- MODAL ----- */
       .modal-overlay { padding: 10px; }
 
@@ -1079,7 +1118,16 @@
     </h1>
 
     <div class="header-right">
-      <button class="reset-progress-btn" id="resetProgressBtn" title="클레임 상태와 문서 보유량을 초기화합니다">초기화</button>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="exportBtn" title="설정 내보내기" aria-label="설정 내보내기">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v6h14v-6"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="importBtn" title="설정 불러오기" aria-label="설정 불러오기">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 14v6h14v-6"/></svg>
+        </button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+        <button class="reset-progress-btn" id="resetProgressBtn" title="클레임 상태와 문서 보유량을 초기화합니다">초기화</button>
+      </div>
 
       <div class="progress-box">
         <div class="progress-title">PROGRESS</div>
@@ -1255,7 +1303,7 @@
      * 한국 시간 기준으로 적는다. 예: "2027-03-01 17:59:59"
      * 비워두면("") 남은 시간이 "-- : -- : -- : --"로 표시된다.
      */
-    const manual_end_time = "2027-06-30 17:59:59";
+    const manual_end_time = "";
 
     let seasonEndTimestamp = null;
     let countdownInterval = null;
@@ -1317,6 +1365,99 @@
     }
 
     $("resetProgressBtn").addEventListener("click", handleResetButtonClick);
+
+    /* =========================================================
+       EXPORT / IMPORT (다른 기기로 설정 옮기기)
+    ========================================================= */
+
+    const BACKUP_APP = "tarkov-battlepass";
+    const BACKUP_KEY_RE = /^eft_(user_costs|user_inventory|claimed_rewards)(_s\d+)?$/;
+
+    const isPlainObject = value => !!value && typeof value === "object" && !Array.isArray(value);
+    const listBackupKeys = () => Object.keys(localStorage).filter(key => BACKUP_KEY_RE.test(key));
+
+    function exportSettings() {
+      const data = {};
+      listBackupKeys().forEach(key => { data[key] = loadStore(key); });
+
+      const backup = { app: BACKUP_APP, version: 1, exportedAt: new Date().toISOString(), data };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));
+
+      const now = new Date();
+      const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+        .map(n => String(n).padStart(2, "0")).join("-");
+
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `tarkov_battlepass_backup_${date}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    // 파일 내용을 검사하고, 형식에 맞는 값만 남긴다. 백업 파일이 아니면 예외를 던진다.
+    function parseBackup(text) {
+      const backup = JSON.parse(text);
+      if (backup?.app !== BACKUP_APP || !isPlainObject(backup.data)) throw new Error("not a backup");
+
+      const isCount = n => Number.isFinite(n) && n >= 0;
+      const pick = (obj, test) => Object.fromEntries(Object.entries(obj).filter(([, v]) => test(v)));
+
+      return Object.entries(backup.data)
+        .filter(([key, value]) => BACKUP_KEY_RE.test(key) && isPlainObject(value))
+        .map(([key, value]) => {
+          if (key.startsWith("eft_claimed_rewards")) return [key, pick(value, v => v === true)];
+          if (key.startsWith("eft_user_inventory")) return [key, pick(value, isCount)];
+
+          const costs = Object.entries(value)
+            .filter(([, v]) => isPlainObject(v))
+            .map(([id, v]) => [id, pick(v, isCount)]);
+          return [key, Object.fromEntries(costs)];
+        });
+    }
+
+    async function importSettings(file) {
+      let entries;
+
+      try {
+        entries = parseBackup(await file.text());
+      } catch (e) {
+        alert("이 계산기에서 내보낸 설정 파일이 아닙니다.");
+        return;
+      }
+
+      if (!confirm("이 기기의 설정(획득 보상, 문서 보유량, 수정한 재화)을 파일 내용으로 덮어쓸까요?")) return;
+
+      try {
+        listBackupKeys().forEach(key => localStorage.removeItem(key));
+        entries.forEach(([key, value]) => saveStore(key, value));
+      } catch (e) {
+        alert("브라우저에 저장하지 못했습니다.");
+        return;
+      }
+
+      if (seasons.length) {
+        migrateLegacyStore(seasons[0].number);
+        selectSeason(activeSeasonNumber);
+      } else {
+        userCosts = loadStore(storeKey("eft_user_costs"));
+        userInventory = loadStore(storeKey("eft_user_inventory"));
+        claimedRewards = loadStore(storeKey("eft_claimed_rewards"));
+      }
+
+      refreshView();
+      alert("설정을 불러왔습니다.");
+    }
+
+    $("exportBtn").addEventListener("click", exportSettings);
+    $("importBtn").addEventListener("click", () => $("importFile").click());
+
+    $("importFile").addEventListener("change", async event => {
+      const file = event.target.files[0];
+      event.target.value = "";   // 같은 파일을 다시 선택해도 동작하도록 비운다.
+      if (file) await importSettings(file);
+    });
 
     /* =========================================================
        INIT

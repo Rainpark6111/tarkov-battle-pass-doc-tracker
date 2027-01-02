@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tarkov Battle Pass Calculator</title>
-  <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="icon" href="assets/favicon.png" type="image/png">
 
   <style>
     :root {
@@ -739,7 +739,7 @@
     }
 
     .modal-input-group label { font-size: 1.125rem; display: flex; align-items: center; gap: 8px; }
-    .modal-input-group label img { width: 21px; height: 21px; }
+    .modal-input-group label img { width: 32px; height: 32px; object-fit: contain; }
 
     .modal-input-group input {
       width: 68px;
@@ -1196,14 +1196,14 @@
 
     // 표시 순서: 회계 - PMC - 프로젝트 - 설계도 - 테스트 - 사용자 - 의료 - 장비
     const DOCS_DATA = {
-      Fin:  { name: "회계 문서", short: "회계",     en: "Financial", file: "FD.webp" },
-      PMC:  { name: "PMC 인사 기록", short: "PMC", en: "PMC personnel",    file: "PMC.webp" },
-      Proj: { name: "프로젝트 문서", short: "프로젝트", en: "Project",   file: "PD.webp" },
-      Blue: { name: "설계도", short: "설계도",        en: "Blueprints",          file: "BP.webp" },
-      Test: { name: "테스트 문서", short: "테스트",   en: "Test",      file: "TD.webp" },
-      User: { name: "사용자 문서", short: "사용자",   en: "User",      file: "UD.webp" },
-      Med:  { name: "의료 문서", short: "의료",     en: "Medical",   file: "MD.webp" },
-      Tech: { name: "장비 문서", short: "장비",     en: "Technical", file: "Tech.webp" }
+      Fin:  { name: "회계 문서", short: "회계",     en: "Financial", file: "assets/doc_icon/FD.webp", costIcon: "assets/cost_icon/cost_fin.png" },
+      PMC:  { name: "PMC 인사 기록", short: "PMC", en: "PMC personnel",    file: "assets/doc_icon/PMC.webp", costIcon: "assets/cost_icon/cost_pmc.png" },
+      Proj: { name: "프로젝트 문서", short: "프로젝트", en: "Project",   file: "assets/doc_icon/PD.webp", costIcon: "assets/cost_icon/cost_prj.png" },
+      Blue: { name: "설계도", short: "설계도",        en: "Blueprints",          file: "assets/doc_icon/BP.webp", costIcon: "assets/cost_icon/cost_bp.png" },
+      Test: { name: "테스트 문서", short: "테스트",   en: "Test",      file: "assets/doc_icon/TD.webp", costIcon: "assets/cost_icon/cost_test.png" },
+      User: { name: "사용자 문서", short: "사용자",   en: "User",      file: "assets/doc_icon/UD.webp", costIcon: "assets/cost_icon/cost_user.png" },
+      Med:  { name: "의료 문서", short: "의료",     en: "Medical",   file: "assets/doc_icon/MD.webp", costIcon: "assets/cost_icon/cost_med.png" },
+      Tech: { name: "장비 문서", short: "장비",     en: "Technical", file: "assets/doc_icon/Tech.webp", costIcon: "assets/cost_icon/cost_equip.png" }
     };
 
     // 위키에 아이콘이 없는 보상에 표시할 대체 이미지
@@ -2511,23 +2511,18 @@ function setupHorizontalWheel() {
   };
 
   container.addEventListener("wheel", event => {
-    if (event.shiftKey || event.ctrlKey) return;
+    if (event.ctrlKey) return;   // Ctrl + 휠(확대/축소)은 그대로 둔다.
 
-    // 세로 스크롤이 남은 페이지 위에서는 브라우저 기본 스크롤을 그대로 둔다.
-    // 끝까지 내렸거나 올렸으면 기존처럼 좌우로 이동한다.
-    const body = event.target.closest(".roadmap-column")?.querySelector(".column-body");
-    if (body && body.scrollHeight > body.clientHeight + 1 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
-      const canScroll = event.deltaY > 0
-        ? body.scrollTop + body.clientHeight < body.scrollHeight - 1
-        : body.scrollTop > 0;
-
-      if (canScroll) {
-        if (!body.contains(event.target)) {   // 페이지 제목 위에서 굴린 경우
-          event.preventDefault();
-          body.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-        }
-        return;
+    // Shift + 휠: 마우스가 올라간 페이지만 세로로 스크롤한다.
+    // 그냥 휠은 페이지에 세로 스크롤바가 있어도 항상 좌우로만 이동한다.
+    if (event.shiftKey) {
+      const body = event.target.closest(".roadmap-column")?.querySelector(".column-body");
+      if (body && body.scrollHeight > body.clientHeight + 1) {
+        event.preventDefault();
+        const delta = event.deltaY || event.deltaX;   // 브라우저에 따라 Shift+휠이 deltaX로 온다
+        body.scrollTop += delta * (event.deltaMode === 1 ? 16 : 1);
       }
+      return;
     }
 
     event.preventDefault();
@@ -2742,7 +2737,7 @@ function setupHorizontalWheel() {
 
         group.innerHTML = `
           <label>
-            <img src="${DOCS_DATA[code].file}" onerror="this.style.display='none'">
+            <img src="${DOCS_DATA[code].costIcon}" onerror="this.style.display='none'">
             ${DOCS_DATA[code].name}
           </label>
           <input type="number" min="0" value="${activeCosts[code] || 0}" data-modal-code="${code}">

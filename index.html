@@ -523,7 +523,7 @@
       gap: 3px;
     }
 
-    .cost-tag img { width: 12px; height: 12px; }
+    .cost-tag img { width: 16px; height: 16px; object-fit: contain; }
 
     /* ===== REWARD HOVER PREVIEW ===== */
     .reward-preview {
@@ -2556,7 +2556,7 @@ function setupHorizontalWheel() {
         .filter(code => costs[code] > 0 && DOCS_DATA[code])
         .map(code => `
           <span class="cost-tag">
-            <img src="${DOCS_DATA[code].file}" onerror="this.style.display='none'">
+            <img src="${DOCS_DATA[code].costIcon}" onerror="this.style.display='none'">
             ${costs[code]} ${DOCS_DATA[code].short}
           </span>
         `)
